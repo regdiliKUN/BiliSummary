@@ -76,6 +76,46 @@ describe('UA 降级与风控重试', () => {
   });
 });
 
+describe('媒体下载 UA', () => {
+  it('接口层降级到 curl 之后，媒体请求仍使用浏览器 UA', async () => {
+    const mediaUas: string[] = [];
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('api.bilibili.com')) {
+        return new Response('blocked', { status: 412 });
+      }
+      mediaUas.push(String((init?.headers as any)?.['User-Agent'] ?? ''));
+      return new Response('x');
+    });
+
+    // 先让 API 一路 412，把内部 UA 状态压到降级档位
+    const client = new BilibiliClient({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    await expect(client.resolve('BV1xx411c7mD')).rejects.toThrow();
+
+    await client.downloadBinary('https://cdn.example/x', 'https://www.bilibili.com/');
+    expect(mediaUas.length).toBe(1);
+    expect(mediaUas[0]).not.toMatch(/curl/i);
+    expect(mediaUas[0]).toMatch(/Mozilla/);
+  });
+
+  it('浏览器 UA 被 403 时换客户端 UA 重试', async () => {
+    const seen: string[] = [];
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      const ua = String((init?.headers as any)?.['User-Agent'] ?? '');
+      seen.push(ua);
+      if (/Mozilla/.test(ua)) return new Response('no', { status: 403 });
+      return new Response('ok');
+    });
+
+    const client = new BilibiliClient({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    const buf = await client.downloadBinary('https://cdn.example/x', 'https://www.bilibili.com/');
+
+    expect(buf.toString()).toBe('ok');
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toMatch(/Mozilla/);
+    expect(seen[1]).not.toMatch(/Mozilla|curl/i);
+  });
+});
+
 describe('取消信号', () => {
   it('已取消的信号会立即终止请求，不发出网络请求', async () => {
     const fetchImpl = makeFetch(() => ({ body: { code: 0, data: {} } }));

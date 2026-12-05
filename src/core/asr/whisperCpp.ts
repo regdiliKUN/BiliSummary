@@ -16,6 +16,7 @@ import type {
   TranscriptSegment,
 } from '../types.js';
 import { cleanSubtitleText } from '../utils/text.js';
+import { cleanAsrSegments } from './postprocess.js';
 
 /**
  * whisper.cpp 的线程数。
@@ -162,7 +163,7 @@ export class WhisperCppProvider implements AsrProvider {
       await rm(jsonPath, { force: true }).catch(() => {});
     }
 
-    const segments = parseWhisperJson(payload);
+    const segments = cleanAsrSegments(parseWhisperJson(payload)).segments;
     if (!segments.length) {
       throw new Error('whisper 未产生任何转写结果');
     }

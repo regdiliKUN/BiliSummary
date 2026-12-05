@@ -367,6 +367,18 @@ npm run check:shortcut:ui        # 用 DevTools 协议真实点击界面按钮�
 
 两个脚本都会在桌面创建并删除测试用快捷方式，不会留下残留。
 
+### 验证打包版的完整摘要链路
+
+```bash
+npm run dist:win
+npm run check:e2e:packaged              # 默认跑一个没有官方字幕的视频（P13）
+npm run check:e2e:packaged -- BV号 分P   # 指定视频
+```
+
+脚本会真实启动 `release/win-unpacked/BiliSummary.exe`，通过调试协议驱动界面暴露的 `api`
+跑完整流程：解析链接 → 下载音频 → whisper 转写 → 调用当前配置的模型 → 渲染摘要。
+会消耗一次模型额度和几分钟 CPU 时间；它同时断言摘要里没有混入 ASR 幻觉模板句和循环片段。
+
 ---
 
 ## 常见问题

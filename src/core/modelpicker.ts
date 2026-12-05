@@ -10,6 +10,35 @@ export function isEmbeddingModel(name: string): boolean {
   return /embed|bge-|minilm|nomic-embed|e5-|gte-|jina-embed|paraphrase/i.test(name);
 }
 
+/**
+ * 判断是否为视觉/多模态模型。
+ *
+ * qwen2.5vl / llava / minicpm-v 这类模型带视觉编码器，做纯文本摘要时
+ * 显存和算力都浪费在视觉塔上，速度明显更慢且中文摘要并未更好。
+ * 不作硬性排除（万一用户只装了这一个），只是大幅降权。
+ */
+export function isVisionModel(name: string): boolean {
+  const n = name.toLowerCase();
+  return (
+    /(^|[^a-z])(vl|vision|llava|bakllava|moondream|minicpm-v)([^a-z]|$)/.test(n) ||
+    /qwen\d*(\.\d+)?[-_.]?vl/.test(n)
+  );
+}
+
+/** 模型代际加分：同等体积下优先新一代。 */
+function generationScore(name: string): number {
+  const n = name.toLowerCase();
+  const qwen = n.match(/qwen(\d+(?:\.\d+)?)/);
+  if (qwen) {
+    const v = Number(qwen[1]);
+    if (v >= 3) return 12;
+    if (v >= 2.5) return 6;
+    return 0;
+  }
+  return 0;
+}
+
+
 /** 解析模型体积（十亿参数），解析不出来返回 undefined。 */
 export function parseModelSize(name: string): number | undefined {
   // 取最后一段标签，形如 "qwen3:8b" / "qwen3.8b:27b" / "llama3.1:8b"
@@ -66,7 +95,10 @@ export function pickOllamaModel(models: string[]): string | undefined {
     // 同名不同版本时，偏好较新的大版本
     const versionBonus = /:latest$/i.test(name) ? 1 : 0;
 
-    const score = family + sizeScore + versionBonus;
+    // 视觉模型能做文本任务，但性价比差很多
+    const visionPenalty = isVisionModel(name) ? -60 : 0;
+
+    const score = family + sizeScore + versionBonus + generationScore(name) + visionPenalty;
     if (score > bestScore) {
       bestScore = score;
       best = name;

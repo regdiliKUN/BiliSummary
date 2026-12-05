@@ -14,6 +14,7 @@ import type {
   TranscriptSegment,
 } from '../types.js';
 import { cleanSubtitleText } from '../utils/text.js';
+import { cleanAsrSegments } from './postprocess.js';
 
 /** 按扩展名声明上传文件的 MIME，部分服务会据此判断格式。 */
 const AUDIO_MIME: Record<string, string> = {
@@ -98,7 +99,7 @@ export class OpenAiAsrProvider implements AsrProvider {
       }
 
       return {
-        segments,
+        segments: cleanAsrSegments(segments).segments,
         language: json.language,
         model: this.cfg.model,
       };

@@ -65,4 +65,31 @@ describe('模型挑选', () => {
   it('过小的模型排在合适体积之后', () => {
     expect(pickOllamaModel(['qwen2.5:0.5b', 'qwen3:8b'])).toBe('qwen3:8b');
   });
+
+  it('同等体积下优先新一代', () => {
+    expect(pickOllamaModel(['qwen2.5:7b', 'qwen3:8b'])).toBe('qwen3:8b');
+  });
+
+  it('视觉模型大幅降权，让位给同体积纯文本模型', () => {
+    expect(pickOllamaModel(['qwen2.5vl:7b', 'qwen3:8b'])).toBe('qwen3:8b');
+    expect(pickOllamaModel(['llama3.2-vision:11b', 'qwen2.5:7b'])).toBe('qwen2.5:7b');
+  });
+
+  it('只装了视觉模型时仍然选它', () => {
+    expect(pickOllamaModel(['qwen2.5vl:7b'])).toBe('qwen2.5vl:7b');
+  });
+
+  it('真实场景：混入视觉/嵌入/超大模型时选 qwen3:8b', () => {
+    expect(
+      pickOllamaModel([
+        'dolphin-mixtral:latest',
+        'qwen2.5vl:7b',
+        'qwen3:8b',
+        'qwen2.5:0.5b',
+        'all-minilm:latest',
+        'bge-m3:latest',
+        'qwen3.8b:27b',
+      ]),
+    ).toBe('qwen3:8b');
+  });
 });

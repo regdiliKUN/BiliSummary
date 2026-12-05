@@ -1,7 +1,7 @@
 {
   "name": "bili-summary",
   "productName": "BiliSummary",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "description": "B站视频总结工具 — 获取视频字幕/音频，调用可切换的 LLM 生成带时间戳的结构化摘要",
   "main": "dist/main/main.js",
   "author": "BiliSummary",
@@ -22,6 +22,7 @@
     "check:shortcut": "esbuild scripts/testShortcut.ts --bundle --platform=node --target=node20 --format=cjs --external:electron --outfile=dist/testShortcut.cjs && electron dist/testShortcut.cjs",
     "check:shortcut:packaged": "node scripts/runPackagedSelfTest.mjs",
     "check:shortcut:ui": "node scripts/testShortcutUi.mjs",
+    "check:e2e:packaged": "node scripts/e2ePackaged.mjs",
     "dist": "npm run icon && npm run build && electron-builder",
     "dist:win": "npm run icon && npm run build && electron-builder --win",
     "dist:mac": "npm run icon && npm run build && electron-builder --mac",

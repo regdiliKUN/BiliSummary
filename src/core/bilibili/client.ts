@@ -48,6 +48,41 @@ const FALLBACK_USER_AGENTS = [
   'BiliSummary/0.1 (https://github.com/bili-summary)',
 ];
 
+/**
+ * 媒体 CDN（upos-*）使用的 UA。
+ *
+ * 媒体服务器会单独校验 UA，且不接受 curl：
+ * 同一个音频直链，Chrome UA 返回 206，curl UA 直接 403。
+ * 接口层的 UA 降级会污染 this.currentUa，所以媒体请求必须固定用自己的 UA，
+ * 不能沿用当前的降级状态。
+ */
+const MEDIA_USER_AGENTS = [DEFAULT_UA, 'BiliSummary/0.1 (https://github.com/bili-summary)'];
+
+/** 媒体 CDN 返回这些状态码时值得换一个 UA 重试。 */
+const MEDIA_RETRY_STATUS = new Set([403, 412, 567]);
+
+/**
+ * 媒体分片大小（4 MB）。
+ *
+ * 必须发闭合区间；4 MB 对 CDN 来说是很常见的分片尺寸，慢慢下也不会被限速。
+ * 单个视频音频通常 1~100 MB，即 1~25 片。
+ */
+const MEDIA_CHUNK_BYTES = 4 * 1024 * 1024;
+
+/** 解析 `Content-Range: bytes 0-1023/2250107`。 */
+export function parseContentRange(
+  header: string | null | undefined,
+): { start: number; end: number; total?: number } | null {
+  if (!header) return null;
+  const m = /bytes\s+(\d+)-(\d+)\/(\d+|\*)/i.exec(header);
+  if (!m) return null;
+  const start = Number(m[1]);
+  const end = Number(m[2]);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  const total = m[3] === '*' ? undefined : Number(m[3]);
+  return { start, end, total: Number.isFinite(total) ? total : undefined };
+}
+
 export class BilibiliError extends Error {
   readonly code: number;
   readonly url: string;
@@ -796,6 +831,53 @@ export class BilibiliClient {
     return urls[0]!;
   }
 
+  /**
+   * 请求媒体 CDN。
+   *
+   * 两个坑都踩过：
+   * 1. 不能沿用 this.currentUa —— 接口层的 412 降级会把它切成 curl，媒体服务器直接 403；
+   * 2. 必须发「闭合区间」的 Range —— akamai 节点对 `bytes=0-` 和无 Range 都返回 403，
+   *    只有 `bytes=0-4194303` 这种闭合区间才给 206。bilivideo 节点两种都接受。
+   *
+   * 所以统一用浏览器 UA + 闭合 Range；遇到 403/412/567 再换客户端 UA 重试一次。
+   */
+  private async fetchMedia(
+    url: string,
+    referer: string,
+    signal: AbortSignal,
+    rangeStart = 0,
+  ): Promise<Response> {
+    const rangeEnd = rangeStart + MEDIA_CHUNK_BYTES - 1;
+    let last: Response | undefined;
+    for (const ua of MEDIA_USER_AGENTS) {
+      const res = await this.fetchImpl(url, {
+        headers: {
+          'User-Agent': ua,
+          Referer: referer,
+          Origin: WEB_BASE,
+          Range: `bytes=${rangeStart}-${rangeEnd}`,
+        },
+        signal,
+      });
+      if (res.ok) return res;
+
+      last = res;
+      if (!MEDIA_RETRY_STATUS.has(res.status)) break;
+      // 释放未读完的响应体，避免连接一直挂着
+      await res.body?.cancel().catch(() => {});
+    }
+
+    const status = last?.status ?? -1;
+    throw new BilibiliError(
+      status === 403 || status === 567
+        ? `音频 CDN 拒绝访问（HTTP ${status}）。已尝试浏览器与客户端 UA 及分段 Range；` +
+          '通常意味着当前网络所在地区无法访问 B 站媒体服务器，可尝试切换网络或代理。'
+        : `下载失败 HTTP ${status}`,
+      status,
+      url,
+    );
+  }
+
   /** 下载二进制内容（音频等）。 */
   async downloadBinary(
     url: string,
@@ -812,19 +894,7 @@ export class BilibiliClient {
       throw new BilibiliError('下载已取消', -2, url);
     }
     try {
-      const res = await this.fetchImpl(url, {
-        headers: { 'User-Agent': this.currentUa, Referer: referer, Origin: WEB_BASE },
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        throw new BilibiliError(
-          res.status === 403
-            ? '音频 CDN 拒绝访问（HTTP 403）。通常意味着当前网络所在地区无法访问 B 站媒体服务器，可尝试切换网络或代理。'
-            : `下载失败 HTTP ${res.status}`,
-          res.status,
-          url,
-        );
-      }
+      const res = await this.fetchMedia(url, referer, controller.signal);
       return Buffer.from(await res.arrayBuffer());
     } catch (err) {
       if (err instanceof BilibiliError) throw err;
@@ -849,6 +919,9 @@ export class BilibiliClient {
    * 长视频的音频可达上百 MB，不能像 downloadBinary 那样整个读进主进程内存。
    * 超时按「空闲时间」计算：只要数据还在流动就不会被掐断，慢网络也能下完长视频；
    * 连续 idleTimeout 毫秒没有收到新数据才判定超时。
+   *
+   * 因为必须发闭合 Range（见 fetchMedia），这里按 MEDIA_CHUNK_BYTES 分片续传，
+   * 用 Content-Range 里的总长度判断何时下完。
    */
   async downloadToFile(
     url: string,
@@ -878,36 +951,40 @@ export class BilibiliClient {
     arm();
 
     try {
-      const res = await this.fetchImpl(url, {
-        headers: { 'User-Agent': this.currentUa, Referer: referer, Origin: WEB_BASE },
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        throw new BilibiliError(
-          res.status === 403
-            ? '音频 CDN 拒绝访问（HTTP 403）。通常意味着当前网络所在地区无法访问 B 站媒体服务器，可尝试切换网络或代理。'
-            : `下载失败 HTTP ${res.status}`,
-          res.status,
-          url,
-        );
-      }
-      if (!res.body) throw new BilibiliError('下载失败：响应没有内容', -1, url);
+      let offset = 0;
+      let total = 0;
 
-      const total = Number(res.headers?.get?.('content-length') ?? 0) || 0;
-      let received = 0;
-      const source = Readable.fromWeb(res.body as never);
-      source.on('data', (chunk: Buffer) => {
-        received += chunk.length;
+      // 分片循环；正常文件 1 片就够，长视频最多几片
+      for (let part = 0; part < 1000; part++) {
+        const res = await this.fetchMedia(url, referer, controller.signal, offset);
+        // 换 UA 重试会消耗时间，重新计时
         arm();
-        onProgress?.(received, total);
-      });
-      await pipeline(source, createWriteStream(dest));
+        if (!res.body) throw new BilibiliError('下载失败：响应没有内容', -1, url);
+
+        const range = parseContentRange(res.headers?.get?.('content-range'));
+        if (range?.total) total = range.total;
+
+        const source = Readable.fromWeb(res.body as never);
+        source.on('data', (chunk: Buffer) => {
+          offset += chunk.length;
+          arm();
+          onProgress?.(offset, total);
+        });
+        await pipeline(source, createWriteStream(dest, { flags: part === 0 ? 'w' : 'a' }));
+
+        // 没有 Content-Range：服务器忽略了 Range，一次给了完整文件
+        if (!range) break;
+        if (range.total !== undefined && offset >= range.total) break;
+        if (offset <= (range.start ?? 0)) {
+          throw new BilibiliError(`下载卡住：服务器返回 ${range.start}-${range.end}，没有前进`, -1, url);
+        }
+      }
 
       // 连接中途断开时流可能「正常」结束，但文件是残的
-      if (total > 0 && received !== total) {
-        throw new BilibiliError(`下载不完整：${received}/${total} 字节`, -1, url);
+      if (total > 0 && offset !== total) {
+        throw new BilibiliError(`下载不完整：${offset}/${total} 字节`, -1, url);
       }
-      return received;
+      return offset;
     } catch (err) {
       if (err instanceof BilibiliError) throw err;
       if (signal?.aborted) throw new BilibiliError('下载已取消', -2, url);
