@@ -485,4 +485,4 @@ npm run verify:release
 
 ## License
 
-MIT，见 [LICENSE](LICENSE)。
+AGPL-3.0，见 [LICENSE](LICENSE)。
