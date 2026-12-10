@@ -1,3 +1,5 @@
+**简体中文** | [English](README.en.md) | [日本語](README.ja.md)
+
 # BiliSummary · B站视频总结工具
 
 一个基于 Electron 的桌面应用：粘贴 B 站视频链接，自动获取字幕（没有则自动转写），
